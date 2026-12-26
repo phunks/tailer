@@ -221,6 +221,11 @@ impl LogBackend {
         Notify = changed
     );
     qproperty!("archivePath", Member = archive_path, Notify = changed);
+    qproperty!(
+        "canClearDisplay",
+        Read = can_clear_display,
+        Notify = changed
+    );
     qproperty!("summary", Read = translated_summary, Notify = changed);
     qproperty!(
         "queryError",
@@ -257,6 +262,9 @@ impl LogBackend {
     }
     fn selected_position(&self) -> i32 {
         trap::context_position(&self.display_text, self.selected_line)
+    }
+    fn can_clear_display(&self) -> bool {
+        self.session.is_some()
     }
     fn translated_summary(&self) -> String {
         i18n::text(&self.summary)
@@ -684,6 +692,21 @@ impl LogBackend {
     fn show_live(&mut self) {
         self.query.context = None;
         self.submit();
+    }
+
+    #[qslot]
+    fn clear_display(&mut self) {
+        let Some(session) = &self.session else { return };
+        self.query.context = None;
+        self.query.generation = session.clear_display(self.query.clone());
+        self.view_generation = self.query.generation;
+        self.view_revision += 1;
+        self.selected_line = None;
+        self.text.clear();
+        self.display_text.clear();
+        self.highlighted_text.clear();
+        self.line_ids = json!([]);
+        self.changed();
     }
 
     fn submit(&mut self) {

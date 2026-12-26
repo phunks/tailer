@@ -10,7 +10,7 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 source = (root / "src/Main.qml").read_text()
 start = source.index("                        ScrollView {\n                            id: scroll")
-end = source.index("                        Label {\n                            text: backend.status", start)
+end = source.index("\n                        }\n", start) + len("\n                        }\n")
 scroll_view = source[start:end]
 follow_start = source.rindex("                            Button {", 0, source.index("                                id: follow"))
 follow_end = source.index("                            ToolButton {", follow_start)
@@ -18,7 +18,7 @@ follow_button = source[follow_start:follow_end]
 
 # Extract the production component so the regression check cannot silently drift
 # to a separate copy of the wheel handler. Only its data dependencies are mocked.
-fixture = """
+fixture = r"""
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls.Fusion
@@ -53,7 +53,7 @@ Item {
     }
     ColumnLayout {
         anchors.fill: parent
-""" + follow_button + scroll_view + """
+""" + follow_button + scroll_view + r"""
     }
     TestCase {
         id: testCase
@@ -278,7 +278,7 @@ Item {
             logText.palette.base = "#1b1b1b";
             follow.checked = true;
             applyExplicitText("<pre>" + Array.from({length: 2000}, (_, i) =>
-                "Line " + i + ' 日本語 <span style="color:#35c66b;font-weight:bold">あ</span>').join("\\n") + "</pre>");
+                "Line " + i + ' 日本語 <span style="color:#35c66b;font-weight:bold">あ</span>').join("\n") + "</pre>");
             wait(100);
             verify(scroll.contentItem.contentY > 10000);
             // Reproduce the reported history using actual button presses:
@@ -296,7 +296,7 @@ Item {
             backend.viewRevision++;
             backend.selectedPosition = 0;
             backend.highlightedText = "<pre>" + Array.from({length: 11}, (_, i) =>
-                (i + 1) + ': TEST 日本語 <span style="color:#35c66b;font-weight:bold">あ</span>').join("\\n") + "\\n</pre>";
+                (i + 1) + ': TEST 日本語 <span style="color:#35c66b;font-weight:bold">あ</span>').join("\n") + "\n</pre>";
             backend.changed();
             wait(100);
             verify(logText !== liveDocument, "Context navigation must create a fresh rendering item");
@@ -324,12 +324,12 @@ Item {
                 backend.selectedPosition = -1;
                 follow.checked = true;
                 applyExplicitText("<pre>" + Array.from({length: 2000}, (_, i) =>
-                    "Line " + i + " TEST 日本語 あ").join("\\n") + "</pre>");
+                    "Line " + i + " TEST 日本語 あ").join("\n") + "</pre>");
                 wait(20);
                 follow.checked = false;
                 backend.viewRevision++;
                 backend.selectedPosition = 0;
-                backend.highlightedText = "<pre>1: TEST 日本語 あ\\n2: 次の行\\n</pre>";
+                backend.highlightedText = "<pre>1: TEST 日本語 あ\n2: 次の行\n</pre>";
                 backend.changed();
                 wait(40);
                 logText.color = "white";
@@ -581,7 +581,8 @@ Item {
             const aboveBottom = scroll.contentItem.contentY;
             mouseWheel(scroll, scroll.width / 2, scroll.height / 2, 0, -120);
             tryVerify(() => scroll.contentItem.contentY > aboveBottom);
-            compare(follow.checked, false, "Scrolling down must not re-enable follow");
+            verify(scroll.contentItem.contentY < bottom - 1);
+            compare(follow.checked, false, "Follow stays off while above the bottom");
 
             mouseWheel(scroll, scroll.width / 2, scroll.height / 2, 0, 120);
             tryVerify(() => scroll.contentItem.contentY < bottom);
@@ -592,8 +593,8 @@ Item {
             compare(scroll.contentItem.contentY, paused, "New logs must preserve the paused position");
             compare(follow.checked, false);
 
-            follow.checked = true;
-            logText.followEnd();
+            mouseWheel(scroll, scroll.width / 2, scroll.height / 2, 0, -1200);
+            tryCompare(follow, "checked", true);
             verify(scroll.contentItem.contentY > paused);
             backend.highlightedText += "<br>Appended while following";
             tryVerify(() => Math.abs(scroll.contentItem.contentY
@@ -603,6 +604,31 @@ Item {
             backend.highlightedText += "<br>Appended at bottom without follow";
             wait(100);
             compare(scroll.contentItem.contentY, pausedBottom);
+            compare(follow.checked, false, "Turning follow off at the bottom must stay off until scrolling");
+        }
+
+        function test_scrollbar_drag_resumes_at_bottom() {
+            const flick = scroll.contentItem;
+            const bar = scroll.ScrollBar.vertical;
+            const thumbY = (bar.visualPosition + bar.visualSize / 2) * bar.height;
+            mouseDrag(bar, bar.width / 2, thumbY, 0, -bar.height / 2);
+            tryCompare(follow, "checked", false);
+            const pausedThumbY = (bar.visualPosition + bar.visualSize / 2) * bar.height;
+            mouseDrag(bar, bar.width / 2, pausedThumbY, 0, bar.height - pausedThumbY - 1);
+            tryCompare(follow, "checked", true);
+            tryVerify(() => flick.contentY >= flick.contentHeight - flick.height - 1);
+        }
+
+        function test_scrolling_at_bottom_preserves_selection() {
+            follow.checked = false;
+            const end = logText.length;
+            logText.select(end - 3, end);
+            const selected = logText.selectedText;
+            verify(selected.length > 0);
+            mouseWheel(scroll, scroll.width / 2, scroll.height / 2, 0, -120);
+            wait(100);
+            compare(follow.checked, false);
+            compare(logText.selectedText, selected);
         }
     }
 }

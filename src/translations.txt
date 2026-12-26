@@ -182,6 +182,7 @@ SSH authentication / privilege escalation|SSH認証 / 権限昇格|SSH 认证 / 
 Password / passphrase|パスワード / パスフレーズ|密码 / 密钥口令|密碼 / 金鑰密語|비밀번호 / 키 암호
 Delete credentials saved for this prompt|この認証の保存済み資格情報を削除|删除此认证已保存的凭据|刪除此驗證已儲存的認證資料|이 인증에 저장된 자격 증명 삭제
 Auto-scroll|自動スクロール|自动滚动|自動捲動|자동 스크롤
+Clear log display|ログ表示をクリア|清空日志显示|清除日誌顯示|로그 표시 지우기
 Add|追加|添加|新增|추가
 Copy|コピー|复制|複製|복사
 Add text trap|Text Trapを追加|添加文本规则|新增文字規則|텍스트 트랩 추가

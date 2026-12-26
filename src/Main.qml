@@ -2741,6 +2741,16 @@ ApplicationWindow {
                             enabled: selectionMenu.selectedText !== "" && page.trapRules.length < 10
                             onTriggered: page.editTrap(-1, selectionMenu.selectedText)
                         }
+                        MenuSeparator { visible: selectionMenu.textItem === page.logText }
+                        MenuItem {
+                            text: root.tr("Clear log display")
+                            visible: selectionMenu.textItem === page.logText
+                            enabled: backend.canClearDisplay
+                            onTriggered: {
+                                if (page.logText) page.logText.deselect();
+                                backend.clear_display();
+                            }
+                        }
                     }
                     Dialog {
                         id: trapEditor
@@ -3364,6 +3374,17 @@ ApplicationWindow {
                                     page.saveView();
                                 }
                             }
+                            function resumeFollowAtBottom() {
+                                // Only user scrolling should resume follow. A resize or a
+                                // document update can also move the viewport to the bottom.
+                                if (follow.checked || !page.viewActive || updatingText || displayFrozen
+                                    || backend.selectedPosition >= 0 || !logText || logText.selecting
+                                    || logText.selectedText !== "") return;
+                                const flick = contentItem;
+                                const bottom = flick.contentHeight - flick.height;
+                                if (bottom > 0 && flick.contentY >= bottom - 1)
+                                    follow.checked = true;
+                            }
                             WheelHandler {
                                 target: null
                                 // Observe the wheel without blocking ScrollView's own handler.
@@ -3372,6 +3393,8 @@ ApplicationWindow {
                                     if (scroll.refreshExpiredView()) { event.accepted = true; return; }
                                     if (event.angleDelta.y > 0 || event.pixelDelta.y > 0)
                                         scroll.pauseFollow();
+                                    else if (event.angleDelta.y < 0 || event.pixelDelta.y < 0)
+                                        Qt.callLater(scroll.resumeFollowAtBottom);
                                     event.accepted = false;
                                 }
                             }
@@ -3379,12 +3402,19 @@ ApplicationWindow {
                                 target: scroll.contentItem
                                 function onContentYChanged() {
                                     const flick = scroll.contentItem;
-                                    if (!scroll.updatingText) scroll.savedY = flick.contentY;
+                                    if (scroll.updatingText) return;
+                                    scroll.savedY = flick.contentY;
                                     const bar = scroll.ScrollBar.vertical;
-                                    if ((flick.dragging || (bar && bar.pressed)) && flick.contentY < flick.contentHeight - flick.height - 2)
-                                        scroll.pauseFollow();
-                                    if (!scroll.updatingText && (flick.dragging || (bar && bar.pressed)))
-                                        scroll.refreshExpiredView();
+                                    if (flick.dragging || (bar && bar.pressed)) {
+                                        if (flick.contentY < flick.contentHeight - flick.height - 2)
+                                            scroll.pauseFollow();
+                                        if (!scroll.refreshExpiredView())
+                                            scroll.resumeFollowAtBottom();
+                                    }
+                                }
+                                function onMovingVerticallyChanged() {
+                                    if (!scroll.contentItem.movingVertically)
+                                        scroll.resumeFollowAtBottom();
                                 }
                                 function onContentXChanged() {
                                     if (!scroll.updatingText) scroll.savedX = scroll.contentItem.contentX;

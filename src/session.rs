@@ -65,6 +65,8 @@ struct RawStream {
     original_first_line: usize,
     text_discarded: usize,
     original_discarded: usize,
+    // Absolute original and decoded byte offsets for the live display only.
+    display_cutoff: Option<(u64, usize)>,
 }
 
 pub struct Session {
@@ -664,6 +666,11 @@ impl Session {
         self.shared.revision.fetch_add(1, Ordering::Relaxed);
         generation
     }
+    pub fn clear_display(&self, query: Query) -> u64 {
+        let mut raw = self.shared.raw.lock().unwrap();
+        raw.display_cutoff = Some((raw.original_start + raw.bytes, raw.text.end()));
+        self.query(query)
+    }
     pub fn view(&self) -> Option<View> {
         self.shared.view.lock().unwrap().take()
     }
@@ -709,6 +716,10 @@ impl Session {
         let result = (|| -> io::Result<()> {
             let mut text_window = history::Ring::default();
             let mut first_line = raw.original_first_line;
+            let cutoff = raw
+                .display_cutoff
+                .and_then(|(offset, _)| offset.checked_sub(raw.original_start));
+            let mut decoded_cutoff = 0;
             if raw.file.is_some() {
                 let mut input = raw.original.reader();
                 let mut buffer = [0; 64 * 1024];
@@ -722,7 +733,12 @@ impl Session {
                     .enumerate()
                 {
                     while position < boundary {
-                        let size = (boundary - position).min(buffer.len() as u64) as usize;
+                        if cutoff == Some(position) {
+                            decoded_cutoff = text_window.end();
+                        }
+                        let next = cutoff.filter(|&cut| cut > position).unwrap_or(boundary);
+                        let size =
+                            (boundary.min(next) - position).min(buffer.len() as u64) as usize;
                         let count = input.read(&mut buffer[..size])?;
                         if count == 0 {
                             return Err(io::Error::other("Raw archive incomplete"));
@@ -763,10 +779,16 @@ impl Session {
                     )
                     .1;
             }
+            if cutoff == Some(raw.bytes) {
+                decoded_cutoff = text_window.end();
+            }
             text_window.write_to(&mut output)?;
             output.flush()?;
             fs::copy(self.path.with_extension("redecode"), &self.path)?;
             raw.text = text_window;
+            if let Some((original, _)) = raw.display_cutoff {
+                raw.display_cutoff = Some((original, decoded_cutoff));
+            }
             raw.first_line = first_line;
             raw.text_discarded = 0;
             self.shared
@@ -1091,6 +1113,8 @@ fn spawn_history_worker(shared: &Arc<Shared>, path: &Path) {
 
 fn make_view(_path: &Path, query: &Query, state: &Shared) -> View {
     let raw = state.raw.lock().unwrap();
+    let display_start = raw.display_cutoff.map_or(0, |(_, decoded)| decoded);
+    let end = raw.first_line + raw.text.lines();
     let result = (|| -> Result<View, String> {
         let mut view = View {
             generation: query.generation,
@@ -1105,9 +1129,8 @@ fn make_view(_path: &Path, query: &Query, state: &Shared) -> View {
             && !query.filter.invert
             && query.filter.numeric.is_null()
         {
-            view.text = raw.text.preview();
+            view.text = raw.text.preview_from(display_start);
             let count = view.text.lines().count();
-            let end = raw.first_line + raw.text.lines();
             view.line_ids = (end.saturating_sub(count) + 1..=end).collect();
             view.summary = format!(
                 "Buffered {} lines · Last 2,000 lines / 256KiB maximum",
@@ -1115,12 +1138,12 @@ fn make_view(_path: &Path, query: &Query, state: &Shared) -> View {
             );
         } else {
             let matched = history::scan_reader(
-                raw.text.reader(),
+                raw.text.reader_from(display_start),
                 &query.filter,
                 &state.stop,
                 &state.generation,
                 query.generation,
-                raw.first_line,
+                end - raw.text.lines_from(display_start),
             )?;
             for (_, line) in &matched.lines {
                 view.text.push_str(line);
@@ -1392,6 +1415,7 @@ mod tests {
         let malformed = format!("{}\n", String::from_utf8_lossy(message));
         wait_for_archive(&session, &malformed);
         let archive = session.path.clone();
+        session.clear_display(Query::default());
         session.change_encoding("CP932").unwrap();
         let decoded = "<34>Oct 11 22:14:15 host app: 日本語\n";
         wait_for_archive(&session, decoded);
@@ -1400,6 +1424,9 @@ mod tests {
         assert!(std::net::UdpSocket::bind(address).is_err());
         sender.send_to(message, address).unwrap();
         wait_for_archive(&session, &decoded.repeat(2));
+        let view = make_view(&session.path, &Query::default(), &session.shared);
+        assert_eq!(view.text, decoded);
+        assert_eq!(view.line_ids, vec![2]);
         session.change_encoding("UTF-8").unwrap();
         wait_for_archive(&session, &malformed.repeat(2));
         session.stop();
@@ -2105,6 +2132,37 @@ mod tests {
         assert_eq!(session.received_bytes(), received);
         assert!(received > 0);
         assert_eq!(view.results[0]["line"], 1);
+        let query = Query {
+            filter: pattern("ERROR".into(), false, false, false),
+            search: pattern("ERROR".into(), false, false, false),
+            ..Query::default()
+        };
+        let generation = session.clear_display(query.clone());
+        let view = await_view(&session, generation, |_| true);
+        assert!(view.text.is_empty());
+        assert_eq!(view.results[0]["line"], 1);
+        assert_eq!(session.received_bytes(), received);
+        assert!(session.is_connected());
+        OpenOptions::new()
+            .append(true)
+            .open(&source)
+            .unwrap()
+            .write_all(b"ERROR fresh\n")
+            .unwrap();
+        let view = await_view(&session, generation, |view| !view.text.is_empty());
+        assert_eq!(view.text, "ERROR fresh\n");
+        assert_eq!(view.line_ids, vec![2503]);
+        session.change_encoding("CP932").unwrap();
+        let generation = session.query(Query::default());
+        assert_eq!(
+            await_view(&session, generation, |_| true).text,
+            "ERROR fresh\n"
+        );
+        assert!(
+            fs::read_to_string(&session.path)
+                .unwrap()
+                .contains("ERROR old\n")
+        );
         assert!(
             !fs::read_to_string(&session.path)
                 .unwrap()
@@ -2114,8 +2172,8 @@ mod tests {
             filter: pattern("ERROR".into(), false, false, true),
             ..Query::default()
         });
-        let view = await_view(&session, generation, |view| view.text.contains("new"));
-        assert!(!view.text.contains("ERROR"));
+        let view = await_view(&session, generation, |_| true);
+        assert!(view.text.is_empty());
         let generation = session.query(Query {
             context: Some(2502),
             ..Query::default()

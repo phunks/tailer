@@ -29,20 +29,40 @@ impl Ring {
             + usize::from(self.ends.back().copied().unwrap_or(self.start) < self.start + self.len())
     }
     pub fn reader(&self) -> impl Read + '_ {
+        self.reader_from(self.start)
+    }
+    pub fn end(&self) -> usize {
+        self.start + self.len()
+    }
+    pub fn lines_from(&self, position: usize) -> usize {
+        if position >= self.end() {
+            0
+        } else {
+            self.lines() - self.ends.partition_point(|&end| end <= position)
+        }
+    }
+    pub fn reader_from(&self, position: usize) -> impl Read + '_ {
         let (a, b) = self.data.as_slices();
-        a.chain(b)
+        let offset = position.saturating_sub(self.start).min(self.len());
+        let head = &a[offset.min(a.len())..];
+        head.chain(&b[offset.saturating_sub(a.len())..])
     }
     pub fn write_to(&self, output: &mut impl io::Write) -> io::Result<()> {
         let (a, b) = self.data.as_slices();
         output.write_all(a)?;
         output.write_all(b)
     }
-    pub fn preview(&self) -> String {
-        let start = self.len().saturating_sub(DISPLAY_BYTES + 4);
-        let bytes: Vec<_> = self.data.iter().skip(start).copied().collect();
+    pub fn preview_from(&self, position: usize) -> String {
+        let start = position.max(self.end().saturating_sub(DISPLAY_BYTES + 4));
+        let mut bytes = Vec::new();
+        self.reader_from(start).read_to_end(&mut bytes).unwrap();
         let mut text = String::from_utf8_lossy(&bytes).into_owned();
         trim_text(&mut text);
         text
+    }
+    #[cfg(test)]
+    pub fn preview(&self) -> String {
+        self.preview_from(self.start)
     }
     /// Return evicted bytes and complete lines. UTF-8 tails remain valid;
     /// UTF-16 original-byte windows retain code-unit alignment.
